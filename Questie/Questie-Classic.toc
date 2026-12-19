@@ -160,6 +160,7 @@ Modules\QuestieSlash.lua
 # RavenCraft pack (Lua) + merge into LoadBaseDB / PreCompile
 Database\Raven\RavenPack.lua
 Database\Raven\RavenObjectImport.lua
+Database\Raven\RavenNpcImport.lua
 Database\Raven\RavenExploreImport.lua
 Database\Raven\RavenStormwindFixes.lua
 Database\Raven\RavenMapCalibrate.lua

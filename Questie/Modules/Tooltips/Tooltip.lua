@@ -48,6 +48,9 @@ end
 ---@param questId number
 ---@param npc table
 function QuestieTooltips:RegisterQuestStartTooltip(questId, npc)
+    if not npc or not npc.id then
+        return
+    end
     local key = "m_" .. npc.id
     if QuestieTooltips.lookupByKey[key] == nil then
         QuestieTooltips.lookupByKey[key] = {};

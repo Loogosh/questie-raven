@@ -6,6 +6,8 @@ local RavenMerge = QuestieLoader:CreateModule("RavenMerge")
 local RavenPack = QuestieLoader:ImportModule("RavenPack")
 ---@type RavenObjectImport
 local RavenObjectImport = QuestieLoader:ImportModule("RavenObjectImport")
+---@type RavenNpcImport
+local RavenNpcImport = QuestieLoader:ImportModule("RavenNpcImport")
 ---@type RavenExploreImport
 local RavenExploreImport = QuestieLoader:ImportModule("RavenExploreImport")
 ---@type RavenStormwindFixes
@@ -36,11 +38,18 @@ local band, bor = bit.band, bit.bor
 local bootstrapped = false
 local starters = {}
 local serverMasks = {}
+local applyEchoesOfSalesmanFix
+local savedNpcPatches = nil
 
 local function packStamp()
     local oi = RavenObjectImport and RavenObjectImport.build or "0"
+    local ni = RavenNpcImport and RavenNpcImport.build or "0"
     local ei = RavenExploreImport and RavenExploreImport.build or "0"
-    return (ns.version or "?") .. "+" .. (ns.build or "?") .. "+oi" .. tostring(oi) .. "+ei" .. tostring(ei)
+    -- +m2: reapplyNpcImportAfterClassicFixes (dungeon {{-1,-1}} wipe)
+    -- +m3: Echoes fix must not index compiled itemData (function) or PreCompile aborts
+    -- +m5: Dire Maul 2557 → uiMap 5621
+    -- +m6: WC 718→5631, Gnome 721→5613; flip SM 796→5643, Uldaman 1337→5615, Deadmines 1581→5637
+    return (ns.version or "?") .. "+" .. (ns.build or "?") .. "+oi" .. tostring(oi) .. "+ni" .. tostring(ni) .. "+ei" .. tostring(ei) .. "+m6"
 end
 
 --- Apply pfQuest areatrigger/explore pins (triggerEnd + specialFlags=2).
@@ -68,11 +77,58 @@ local function applyExploreImport()
             if QuestieDB.questCache then
                 QuestieDB.questCache[qid] = nil
             end
-            if QuestieDB.questData and type(QuestieDB.questData[qid]) == "table" then
+            if type(QuestieDB.questData) == "table" and type(QuestieDB.questData[qid]) == "table" then
                 QuestieDB.questData[qid][qk.triggerEnd] = trigger
                 QuestieDB.questData[qid][qk.specialFlags] = 2
             end
             n = n + 1
+        end
+    end
+    return n
+end
+
+--- Apply pfQuest/RavenCraft coords onto entity rows (objects or NPCs).
+--- createMissing: objects may be absent from classic DB; NPCs should only patch existing rows.
+local function applySpawnPatches(patches, dataKey, keys, createMissing)
+    if type(patches) ~= "table" or not QuestieDB or not QuestieDB[dataKey] or not keys then
+        return 0
+    end
+    local n = 0
+    for id, patch in pairs(patches) do
+        if type(patch) == "table" and type(patch.spawns) == "table" then
+            local row = QuestieDB[dataKey][id]
+            if type(row) ~= "table" then
+                if not createMissing then
+                    -- skip unknown NPCs (avoid half-filled rows)
+                else
+                    row = {
+                        [keys.name] = patch.name or ("Object " .. tostring(id)),
+                        [keys.spawns] = {},
+                        [keys.zoneID] = patch.zone,
+                    }
+                    QuestieDB[dataKey][id] = row
+                end
+            end
+            if type(row) == "table" then
+                local spawns = row[keys.spawns]
+                if type(spawns) ~= "table" then
+                    spawns = {}
+                    row[keys.spawns] = spawns
+                end
+                for zone, list in pairs(patch.spawns) do
+                    if type(list) == "table" and #list > 0 then
+                        -- Prefer imported coords (replaces dungeon {{-1,-1}} entrance fallback).
+                        spawns[zone] = list
+                        n = n + 1
+                    end
+                end
+                if row[keys.zoneID] == nil and patch.zone ~= nil then
+                    row[keys.zoneID] = patch.zone
+                end
+                if (row[keys.name] == nil or row[keys.name] == "") and patch.name then
+                    row[keys.name] = patch.name
+                end
+            end
         end
     end
     return n
@@ -87,45 +143,11 @@ local function applyObjectImport()
     local IK = QuestieDB.itemKeys
     if not OK or not IK then return 0, 0 end
 
-    local nObj, nItem = 0, 0
     local objects = RavenObjectImport.objects and loadstring(RavenObjectImport.objects)
     objects = objects and objects()
-    if type(objects) == "table" then
-        for id, patch in pairs(objects) do
-            if type(patch) == "table" and type(patch.spawns) == "table" then
-                local row = QuestieDB.objectData[id]
-                if type(row) ~= "table" then
-                    row = {
-                        [OK.name] = patch.name or ("Object " .. tostring(id)),
-                        [OK.questStarts] = nil,
-                        [OK.questEnds] = nil,
-                        [OK.spawns] = {},
-                        [OK.zoneID] = patch.zone,
-                    }
-                    QuestieDB.objectData[id] = row
-                end
-                local spawns = row[OK.spawns]
-                if type(spawns) ~= "table" then
-                    spawns = {}
-                    row[OK.spawns] = spawns
-                end
-                for zone, list in pairs(patch.spawns) do
-                    if type(list) == "table" and #list > 0 then
-                        -- Prefer imported coords for that zone (pfQuest is denser for Turtle/Raven).
-                        spawns[zone] = list
-                        nObj = nObj + 1
-                    end
-                end
-                if row[OK.zoneID] == nil and patch.zone ~= nil then
-                    row[OK.zoneID] = patch.zone
-                end
-                if (row[OK.name] == nil or row[OK.name] == "") and patch.name then
-                    row[OK.name] = patch.name
-                end
-            end
-        end
-    end
+    local nObj = applySpawnPatches(objects, "objectData", OK, true)
 
+    local nItem = 0
     local drops = RavenObjectImport.itemObjectDrops and loadstring(RavenObjectImport.itemObjectDrops)
     drops = drops and drops()
     if type(drops) == "table" and QuestieDB.itemData then
@@ -156,6 +178,50 @@ local function applyObjectImport()
     RavenObjectImport.objects = nil
     RavenObjectImport.itemObjectDrops = nil
     return nObj, nItem
+end
+
+--- Apply pfQuest/RavenCraft NPC coords for dungeon placeholders (-1,-1).
+local function applyNpcImport()
+    if not RavenNpcImport or not QuestieDB or not QuestieDB.npcData or not QuestieDB.npcKeys then
+        return 0
+    end
+    local npcs = RavenNpcImport.npcs and loadstring(RavenNpcImport.npcs)
+    npcs = npcs and npcs()
+    if type(npcs) == "table" then
+        -- Keep for re-apply after classicNPCFixes (Initialize overwrites {{-1,-1}}).
+        savedNpcPatches = npcs
+    end
+    local n = applySpawnPatches(npcs, "npcData", QuestieDB.npcKeys, false)
+    RavenNpcImport.npcs = nil
+    return n
+end
+
+--- classicNPCFixes runs AFTER MergeBaseDB and restores dungeon {{-1,-1}} on some NPCs
+--- that RavenNpcImport already filled (Halric, Ironaya, Awbee, Celebras, …).
+--- Re-apply import coords + overrides so Compile / QueryNPC keep interior pins.
+local function reapplyNpcImportAfterClassicFixes()
+    if type(savedNpcPatches) ~= "table" or not QuestieDB or not QuestieDB.npcKeys then
+        return 0
+    end
+    local NK = QuestieDB.npcKeys
+    local n = applySpawnPatches(savedNpcPatches, "npcData", NK, false)
+    QuestieDB.npcDataOverrides = QuestieDB.npcDataOverrides or {}
+    for id, patch in pairs(savedNpcPatches) do
+        if type(patch) == "table" and type(patch.spawns) == "table" then
+            QuestieDB.npcDataOverrides[id] = QuestieDB.npcDataOverrides[id] or {}
+            QuestieDB.npcDataOverrides[id][NK.spawns] = patch.spawns
+            if patch.zone ~= nil then
+                QuestieDB.npcDataOverrides[id][NK.zoneID] = patch.zone
+            end
+            if type(patch.name) == "string" and patch.name ~= "" and not patch.name:find("^Object ") then
+                QuestieDB.npcDataOverrides[id][NK.name] = patch.name
+                if type(QuestieDB.npcData) == "table" and type(QuestieDB.npcData[id]) == "table" then
+                    QuestieDB.npcData[id][NK.name] = patch.name
+                end
+            end
+        end
+    end
+    return n
 end
 
 --- Stormwind on Raven: classic pack % → Raven % via affine, then manual overrides.
@@ -268,6 +334,12 @@ local function applyStormwindNpcFixes()
                         local pts = RavenStormwindFixes.TransformList(src)
                         patchEntity(kind, id, pts)
                         n = n + 1
+                    elseif kind == "npc" and type(spawns[NW]) == "table" and #spawns[NW] > 0
+                        and RavenMerge._classicSWSpawns and RavenMerge._classicSWSpawns[id] then
+                        -- Pack put SW NPC only on Northwind 5581; restore classic 1519 + affine.
+                        local pts = RavenStormwindFixes.TransformList(RavenMerge._classicSWSpawns[id])
+                        patchEntity(kind, id, pts)
+                        n = n + 1
                     elseif stripBogusNorthwind(kind, id, spawns) then
                         s = s + 1
                     end
@@ -284,7 +356,20 @@ local function applyStormwindNpcFixes()
         if g then g.ravenSWAffine = stamp .. "+no5581promote" end
     end
 
-    -- 2) Manual measured overrides win (already Raven %).
+    -- 2) After pack cleared: promote any remaining 5581-only SW NPCs via classic snapshot.
+    if RavenStormwindFixes.TransformList and type(RavenMerge._classicSWSpawns) == "table" then
+        for id, classicPts in pairs(RavenMerge._classicSWSpawns) do
+            local sp = readSpawns("npc", id)
+            local hasSW = type(sp) == "table" and type(sp[SW]) == "table" and #sp[SW] > 0
+            local hasNW = type(sp) == "table" and type(sp[NW]) == "table" and #sp[NW] > 0
+            if hasNW and not hasSW and type(classicPts) == "table" then
+                patchEntity("npc", id, RavenStormwindFixes.TransformList(classicPts))
+                nAff = nAff + 1
+            end
+        end
+    end
+
+    -- 3) Manual measured overrides win (already Raven %).
     local fixes = RavenStormwindFixes.npcSpawns1519
     if type(fixes) == "table" and QuestieDB.npcKeys then
         for id, pts in pairs(fixes) do
@@ -627,6 +712,11 @@ local function hookPreCompile()
                     end
                 end
             end
+            -- After classicNPCFixes: restore RavenNpcImport coords they wiped with {{-1,-1}}.
+            reapplyNpcImportAfterClassicFixes()
+            -- Raven-only Strat salesman rename + item→object pin link.
+            -- Must never abort PreCompile: a throw here skips stock compile → mass missing quest pins.
+            pcall(applyEchoesOfSalesmanFix)
             return preCompile(self, ...)
         end
         QuestieCorrections.RavenRaces = true
@@ -667,6 +757,20 @@ end
 --- Merge Raven Lua pack tables into QuestieDB.* after stock LoadDatabase.
 function RavenMerge:MergeBaseDB()
     local added = {}
+    -- Snapshot classic Stormwind (1519) spawns before Raven overwrite.
+    do
+        local nk = QuestieDB and QuestieDB.npcKeys
+        local data = QuestieDB and QuestieDB.npcData
+        RavenMerge._classicSWSpawns = {}
+        if nk and nk.spawns and type(data) == "table" then
+            for id, row in pairs(data) do
+                local sp = type(row) == "table" and row[nk.spawns]
+                if type(sp) == "table" and type(sp[1519]) == "table" and #sp[1519] > 0 then
+                    RavenMerge._classicSWSpawns[id] = sp[1519]
+                end
+            end
+        end
+    end
     local tables = ZoneDB and ZoneDB.GetZoneTables and ZoneDB:GetZoneTables()
     local function placeable(z, list)
         if type(tables) ~= "table" then return true end
@@ -739,6 +843,10 @@ function RavenMerge:MergeBaseDB()
     if oZones > 0 or oItems > 0 then
         added[#added + 1] = "objImport zones=" .. oZones .. " itemO=" .. oItems
     end
+    local nNpc = applyNpcImport()
+    if nNpc > 0 then
+        added[#added + 1] = "npcImport zones=" .. nNpc
+    end
     local swAff, swMan, swStrip = applyStormwindNpcFixes()
     if (swAff or 0) > 0 or (swMan or 0) > 0 or (swStrip or 0) > 0 then
         added[#added + 1] = "swAffine " .. tostring(swAff or 0) .. "+man " .. tostring(swMan or 0) .. "+stripNW " .. tostring(swStrip or 0)
@@ -751,19 +859,107 @@ function RavenMerge:MergeBaseDB()
     -- merge summary kept in `added` / packStamp for ShouldRecompile; no chat spam on login
 end
 
+--- Raven 5214 Echoes of a Salesman: classicNPCFixes leave Halric (11058) at {{-1,-1}}
+--- (and rename the quest to Ezra Grimm). Item 13172 is npcDrops-only → no interior pin.
+--- Re-apply Strat smoke-shop coords + Raven names; also link object 176248.
+applyEchoesOfSalesmanFix = function()
+    if not (QuestieDB and QuestieDB.npcKeys and QuestieDB.questKeys and QuestieDB.itemKeys) then
+        return
+    end
+    local NK, QK, IK = QuestieDB.npcKeys, QuestieDB.questKeys, QuestieDB.itemKeys
+    local spawns = { [2017] = { { 54.9, 86.5 } } }
+
+    QuestieDB.npcDataOverrides = QuestieDB.npcDataOverrides or {}
+    QuestieDB.npcDataOverrides[11058] = QuestieDB.npcDataOverrides[11058] or {}
+    QuestieDB.npcDataOverrides[11058][NK.name] = "Halric Emberlain"
+    QuestieDB.npcDataOverrides[11058][NK.spawns] = spawns
+    QuestieDB.npcDataOverrides[11058][NK.zoneID] = 2017
+    -- After compile, *Data may be a Query handle (function), not a table — never index without type().
+    if type(QuestieDB.npcData) == "table" and type(QuestieDB.npcData[11058]) == "table" then
+        QuestieDB.npcData[11058][NK.name] = "Halric Emberlain"
+        QuestieDB.npcData[11058][NK.spawns] = spawns
+        QuestieDB.npcData[11058][NK.zoneID] = 2017
+    end
+
+    QuestieDB.questDataOverrides = QuestieDB.questDataOverrides or {}
+    QuestieDB.questDataOverrides[5214] = QuestieDB.questDataOverrides[5214] or {}
+    QuestieDB.questDataOverrides[5214][QK.name] = "Echoes of a Salesman"
+    if type(QuestieDB.questData) == "table" and type(QuestieDB.questData[5214]) == "table" then
+        QuestieDB.questData[5214][QK.name] = "Echoes of a Salesman"
+    end
+    if QuestieDB.questCache then
+        QuestieDB.questCache[5214] = nil
+    end
+
+    QuestieDB.itemDataOverrides = QuestieDB.itemDataOverrides or {}
+    QuestieDB.itemDataOverrides[13172] = QuestieDB.itemDataOverrides[13172] or {}
+    local function ensureObjectDrop(row)
+        if type(row) ~= "table" then
+            return
+        end
+        local cur = row[IK.objectDrops]
+        local have = {}
+        if type(cur) == "table" then
+            for _, oid in pairs(cur) do
+                have[oid] = true
+            end
+        else
+            cur = {}
+            row[IK.objectDrops] = cur
+        end
+        if not have[176248] then
+            cur[#cur + 1] = 176248
+        end
+        if not have[175484] then
+            cur[#cur + 1] = 175484
+        end
+    end
+    ensureObjectDrop(QuestieDB.itemDataOverrides[13172])
+    if type(QuestieDB.itemData) == "table" and type(QuestieDB.itemData[13172]) == "table" then
+        ensureObjectDrop(QuestieDB.itemData[13172])
+    end
+end
+
 local function applyQuestObjectiveFixes()
     if not QuestieCorrections then return end
+    pcall(applyEchoesOfSalesmanFix)
     -- 60072 Trimming the Vilebranch: client LB = Wildhammer rep, then 2 kills.
     -- Pack had only kills → Questie ERROR "Missing objective data … objective 0".
     QuestieCorrections.reputationFirstQuestIDs = QuestieCorrections.reputationFirstQuestIDs or {}
     QuestieCorrections.reputationFirstQuestIDs[60072] = true
-    if QuestieDB and QuestieDB.questKeys and QuestieDB.questData and QuestieDB.questData[60072] then
+    if QuestieDB and QuestieDB.questKeys and type(QuestieDB.questData) == "table" and type(QuestieDB.questData[60072]) == "table" then
         local qk = QuestieDB.questKeys
         local row = QuestieDB.questData[60072]
         -- objectives: kills + Wildhammer Clan (471) Friendly (3000)
         row[qk.objectives] = { { { 4467 }, { 4466 } }, nil, nil, { 471, 3000 }, nil }
         if QuestieDB.questCache then
             QuestieDB.questCache[60072] = nil
+        end
+    end
+    -- 41948 Wanted: Growlpaw: client LB = 2 items; pack had empty objectives
+    -- (items only in requiredSourceItems) → ERROR spam "Missing objective data …".
+    if QuestieDB and QuestieDB.questKeys then
+        local qk = QuestieDB.questKeys
+        local objs = { nil, nil, { { 42219 }, { 42220 } }, nil, nil }
+        QuestieDB.questDataOverrides = QuestieDB.questDataOverrides or {}
+        QuestieDB.questDataOverrides[41948] = QuestieDB.questDataOverrides[41948] or {}
+        QuestieDB.questDataOverrides[41948][qk.objectives] = objs
+        if type(QuestieDB.questData) == "table" and type(QuestieDB.questData[41948]) == "table" then
+            QuestieDB.questData[41948][qk.objectives] = objs
+        end
+        if QuestieDB.questCache then
+            QuestieDB.questCache[41948] = nil
+        end
+        -- 41946 Farm Raiders: client LB = event "Protected Farmer Denphar";
+        -- pack had nil triggerEnd → same ERROR spam.
+        local te = { "Protected Farmer Denphar", { [5642] = { { 64.1, 69.7 } } } }
+        QuestieDB.questDataOverrides[41946] = QuestieDB.questDataOverrides[41946] or {}
+        QuestieDB.questDataOverrides[41946][qk.triggerEnd] = te
+        if type(QuestieDB.questData) == "table" and type(QuestieDB.questData[41946]) == "table" then
+            QuestieDB.questData[41946][qk.triggerEnd] = te
+        end
+        if QuestieDB.questCache then
+            QuestieDB.questCache[41946] = nil
         end
     end
 end

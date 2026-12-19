@@ -1148,7 +1148,13 @@ function QuestieQuest:GetAllQuestObjectives(quest)
     for objectiveIndex, objective in pairs(questObjectives) do
         if objective.type and string.len(objective.type) > 1 then
             if (not quest.ObjectiveData) or (not quest.ObjectiveData[objectiveIndex]) then
-                Questie:Error(Questie.TBC_BETA_BUILD_VERSION_SHORTHAND.."Missing objective data for quest " .. quest.Id .. " and objective " .. objective.text)
+                -- Raven pack gaps (empty objectives / nil triggerEnd): do not spam chat.
+                -- Once per quest+index while the quest stays in memory.
+                quest._missingObjLogged = quest._missingObjLogged or {}
+                if not quest._missingObjLogged[objectiveIndex] then
+                    quest._missingObjLogged[objectiveIndex] = true
+                    Questie:Debug(Questie.DEBUG_CRITICAL, "Missing objective data for quest", quest.Id, "objective", objectiveIndex, objective.text)
+                end
             else
                 if quest.Objectives[objectiveIndex] == nil then
 
@@ -1404,7 +1410,10 @@ function _QuestieQuest:DrawAvailableQuest(quest) -- prevent recursion
         for _, npcId in ipairs(quest.Starts["NPC"]) do
             local npc = QuestieDB:GetNPC(npcId)
 
-            QuestieTooltips:RegisterQuestStartTooltip(quest.Id, npc)
+            -- GetNPC can be nil (missing/broken Raven pack row) — stock called RegisterQuestStartTooltip unconditionally → Tooltip.lua:51 crash.
+            if npc ~= nil then
+                QuestieTooltips:RegisterQuestStartTooltip(quest.Id, npc)
+            end
 
             if (npc ~= nil and npc.spawns ~= nil) then
                 --Questie:Debug(Questie.DEBUG_DEVELOP,"Adding Quest:", questObject.Id, "StarterNPC:", NPC.Id)

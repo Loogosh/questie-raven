@@ -24,4 +24,3 @@ If you find a problem, open an **Issue** in this repository:
 ## Install
 
 Copy `Questie` into `Interface\AddOns`, then `/reload`. The first login after install may recompile the database once (temporary lag).
-
