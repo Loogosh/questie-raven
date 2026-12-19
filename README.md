@@ -1,6 +1,6 @@
 # Questie Raven
 
-Addon: `Questie` · Interface **11402** · Version **7.0.2**
+Addon: `Questie` · Interface **11402** · Version **7.0.3**
 
 ## About
 

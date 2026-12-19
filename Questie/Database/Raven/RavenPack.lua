@@ -2,7 +2,7 @@
 ---@class RavenPack
 local RavenPack = QuestieLoader:CreateModule("RavenPack")
 local ns = RavenPack
-ns.version = "7.0.2"
+ns.version = "7.0.3"
 ns.build = "4f37fd79a59a+62229+41802at700+sw1519+swaffine1+q60072rep+4451outhouse+st1417fix+q41948obj+q41946evt+bolvar1748+gap12b+mara2100ui"
 ns.questData = [[return {
 -- RavenPack gap-fill 12 quests from RavenCraft_DB (VERIFY_PLAN)
